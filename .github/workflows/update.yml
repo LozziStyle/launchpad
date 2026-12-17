@@ -1,0 +1,63 @@
+# Copied by tools/publish.mjs into the published repo as .github/workflows/update.yml.
+# Twice a day it refreshes news.enc.json (encrypted) and pushes it; Pages then redeploys.
+# Needs two repository secrets: NEWS_FEEDS (JSON config) and NEWS_KEY (base64 key).
+# Keep this file and .github/scripts/update.mjs free of topic words: the repo and its logs are public.
+name: Update
+
+on:
+  schedule:
+    - cron: '0 5 * * *'
+    - cron: '0 15 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pages: write
+
+concurrency:
+  group: update
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Refresh
+        env:
+          NEWS_FEEDS: ${{ secrets.NEWS_FEEDS }}
+          NEWS_KEY: ${{ secrets.NEWS_KEY }}
+        run: node .github/scripts/update.mjs .
+
+      - name: Commit and push
+        id: push
+        run: |
+          git add news.enc.json
+          if git diff --cached --quiet; then
+            echo "No change."
+            echo "pushed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          export GIT_AUTHOR_NAME=Launchpad GIT_AUTHOR_EMAIL=noreply@launchpad.invalid
+          export GIT_COMMITTER_NAME=Launchpad GIT_COMMITTER_EMAIL=noreply@launchpad.invalid
+          export GIT_AUTHOR_DATE="$(date -u +%Y-%m-%dT%H:%M:%S+0000)" GIT_COMMITTER_DATE="$(date -u +%Y-%m-%dT%H:%M:%S+0000)"
+          git commit -q -m "Update"
+          # Fast-forward only: if a publish replaced main in the meantime, this push fails harmlessly
+          # and the next scheduled run starts from the new main.
+          git push -q origin HEAD:main
+          echo "pushed=true" >> "$GITHUB_OUTPUT"
+
+      - name: Deploy
+        if: steps.push.outputs.pushed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        # Pushes made with the workflow token may not start a Pages build on their own, so request one.
+        run: gh api -X POST "repos/${{ github.repository }}/pages/builds" --silent || echo "Pages build request failed; the next push will deploy."
